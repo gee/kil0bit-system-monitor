@@ -440,7 +440,7 @@ namespace Kil0bitSystemMonitor
         }
 
         // Reserve: worst-case string to measure for stable column width. Null = use live Value width.
-        private class MetricItem { public string Label { get; set; } = ""; public string Value { get; set; } = ""; public string? Reserve { get; set; } = null; }
+        private class MetricItem { public string Label { get; set; } = ""; public string Value { get; set; } = ""; public string? Reserve { get; set; } = null; public string Section { get; set; } = "default"; }
 
         private void UpdateLayer()
         {
@@ -454,7 +454,12 @@ namespace Kil0bitSystemMonitor
             System.Drawing.FontStyle style = _config.Config.IsTextBold ? System.Drawing.FontStyle.Bold : System.Drawing.FontStyle.Regular;
             Font font = GetCachedFont(fontName, 8.5f * textScale, style);
 
-            int h = (int)((pods ? 36 : 32) * scale); // pods get 4px extra height for top/bottom breathing room
+            // Max items in any single pod determines overall height. Base 36/32px sized for 2 rows;
+            // grow by 14px per extra row when any pod stacks more than 2 items.
+            int maxItems = columns.Count == 0 ? 2 : System.Linq.Enumerable.Max(columns, p => p.Count);
+            if (maxItems < 2) maxItems = 2;
+
+            int h = (int)(((pods ? 36 : 32) + (maxItems - 2) * 14) * scale);
             float gap = 2 * scale;                          // label→value gap
             float podGap = Math.Max(0, _config.Config.ColumnSpacing) * scale;  // user-controlled column spacing
             float pad = (pods ? 4 : 0) * scale;             // pod inner horizontal padding
@@ -464,14 +469,15 @@ namespace Kil0bitSystemMonitor
             for (int i = 0; i < columns.Count; i++)
             {
                 var col = columns[i];
-                float GetItemWidth(MetricItem? item) {
-                    if (item == null) return 0;
+                float GetItemWidth(MetricItem item) {
                     // Use the reserve string width when available so the column never resizes on value change
                     float valW = item.Reserve != null ? GetCachedMeasure(item.Reserve, font) : GetCachedMeasure(item.Value, font);
                     return GetCachedMeasure(item.Label, font) + gap + valW;
                 }
 
-                widths[i] = Math.Max(GetItemWidth(col.Top), GetItemWidth(col.Bottom)) + (pad * 2);
+                float maxW = 0;
+                foreach (var item in col) maxW = Math.Max(maxW, GetItemWidth(item));
+                widths[i] = maxW + (pad * 2);
 
                 total += widths[i] + podGap;
             }
@@ -501,6 +507,21 @@ namespace Kil0bitSystemMonitor
             Brush gpuVBrush  = _cachedGpuAccentBrush    ?? vBrush;
             Brush dskVBrush  = _cachedDiskAccentBrush   ?? vBrush;
 
+            Brush PickLabel(string sec) => sec switch {
+                "net" => netLBrush,
+                "cpuram" => cpuLBrush,
+                "gpu" => gpuLBrush,
+                "disk" => dskLBrush,
+                _ => lBrush
+            };
+            Brush PickAccent(string sec) => sec switch {
+                "net" => netVBrush,
+                "cpuram" => cpuVBrush,
+                "gpu" => gpuVBrush,
+                "disk" => dskVBrush,
+                _ => vBrush
+            };
+
             float cx = 2 * scale;                          // start drawing from left margin (was 4)
             for (int i = 0; i < columns.Count; i++)
             {
@@ -511,38 +532,20 @@ namespace Kil0bitSystemMonitor
                     { _offscreenGraphics.FillPath(pBrush, path); _offscreenGraphics.DrawPath(pPen, path); }
                 }
 
-                // Pick the correct label and accent brushes for this column index
-                Brush sectionLBrush = i == 0 ? netLBrush
-                                    : i == 1 ? cpuLBrush
-                                    : i == 2 ? gpuLBrush
-                                    : dskLBrush;
-                Brush sectionVBrush = i == 0 ? netVBrush
-                                    : i == 1 ? cpuVBrush
-                                    : i == 2 ? gpuVBrush
-                                    : dskVBrush;
-
                 float contentX = cx + pad;
-                // Fix: calculate y positions so both text rows are fully contained within h
                 float lineH = font.Height;
-                float totalTextH = lineH * 2 + (2 * scale);
-                float y1 = (h - totalTextH) / 2f;
-                float y2 = y1 + lineH + (2 * scale);
+                int itemCount = col.Count;
+                float rowSpacing = 2 * scale;
+                float totalTextH = lineH * itemCount + (itemCount > 0 ? (itemCount - 1) * rowSpacing : 0);
+                float startY = (h - totalTextH) / 2f;
 
-                Action<MetricItem, float> drawItem = (item, y) => {
+                for (int j = 0; j < itemCount; j++)
+                {
+                    var item = col[j];
+                    float y = startY + j * (lineH + rowSpacing);
                     float lw = GetCachedMeasure(item.Label, font);
-                    _offscreenGraphics.DrawString(item.Label, font, sectionLBrush, contentX, y);
-                    _offscreenGraphics.DrawString(item.Value, font, sectionVBrush, contentX + lw + gap, y);
-                };
-
-                if (col.Top != null && col.Bottom != null)
-                {
-                    drawItem(col.Top, y1);
-                    drawItem(col.Bottom, y2);
-                }
-                else
-                {
-                    var item = col.Top ?? col.Bottom;
-                    if (item != null) drawItem(item, (h - font.Height) / 2f);
+                    _offscreenGraphics.DrawString(item.Label, font, PickLabel(item.Section), contentX, y);
+                    _offscreenGraphics.DrawString(item.Value, font, PickAccent(item.Section), contentX + lw + gap, y);
                 }
                 cx += widths[i] + podGap;
             }
@@ -557,27 +560,37 @@ namespace Kil0bitSystemMonitor
             return $"{kbps:F0} KB/s";
         }
 
-        private System.Collections.Generic.List<(MetricItem? Top, MetricItem? Bottom)> PrepareMetricsData()
+        private System.Collections.Generic.List<System.Collections.Generic.List<MetricItem>> PrepareMetricsData()
         {
             bool compact = (_config.Config.DisplayStyle ?? "Text") == "Compact";
             var m = _viewModel.Metrics; var c = _config.Config;
 
-            MetricItem Pct(string f, string cp, string v)  => new MetricItem { Label = compact ? cp : f, Value = v, Reserve = "100%" };
-            MetricItem Temp(string f, string cp, string v) => new MetricItem { Label = compact ? cp : f, Value = v, Reserve = "100°" };
+            MetricItem Pct(string f, string cp, string v, string sec)  => new MetricItem { Label = compact ? cp : f, Value = v, Reserve = "100%", Section = sec };
+            MetricItem Temp(string f, string cp, string v, string sec) => new MetricItem { Label = compact ? cp : f, Value = v, Reserve = "100°", Section = sec };
             // Reserve "1023 MB/s": widest net format before switching to GB/s (M glyph is wider than K)
-            MetricItem Net(string f, string cp, string v)  => new MetricItem { Label = compact ? cp : f, Value = v, Reserve = "1023 MB/s" };
+            MetricItem Net(string f, string cp, string v, string sec)  => new MetricItem { Label = compact ? cp : f, Value = v, Reserve = "1023 MB/s", Section = sec };
 
-            var list = new System.Collections.Generic.List<(MetricItem?, MetricItem?)>();
+            var list = new System.Collections.Generic.List<System.Collections.Generic.List<MetricItem>>();
 
             if (c.ShowNetUp || c.ShowNetDown)
-                list.Add((c.ShowNetUp ? Net("UP ", "U", m.NetUpText) : null, c.ShowNetDown ? Net("DN ", "D", m.NetDownText) : null));
+            {
+                var pod = new System.Collections.Generic.List<MetricItem>();
+                if (c.ShowNetUp) pod.Add(Net("UP ", "U", m.NetUpText, "net"));
+                if (c.ShowNetDown) pod.Add(Net("DN ", "D", m.NetDownText, "net"));
+                list.Add(pod);
+            }
 
-            if (c.ShowCpu || c.ShowRam)
-                list.Add((c.ShowCpu ? Pct("CPU", "C", $"{(int)m.CpuUsage}%") : null, c.ShowRam ? Pct("RAM", "R", $"{(int)m.RamPercent}%") : null));
-
-            string tempStr = m.GpuTemperature > 0 ? $"{(int)m.GpuTemperature}°" : "N/A";
-            if (c.ShowGpu || c.ShowTemp)
-                list.Add((c.ShowGpu ? Pct("GPU", "G", $"{(int)m.GpuUsage}%") : null, c.ShowTemp ? Temp("TMP", "T", tempStr) : null));
+            // CPU, RAM, GPU, Temp share one vertically-stacked pod (local fork patch).
+            if (c.ShowCpu || c.ShowRam || c.ShowGpu || c.ShowTemp)
+            {
+                var pod = new System.Collections.Generic.List<MetricItem>();
+                if (c.ShowCpu) pod.Add(Pct("CPU", "C", $"{(int)m.CpuUsage}%", "cpuram"));
+                if (c.ShowRam) pod.Add(Pct("RAM", "R", $"{(int)m.RamPercent}%", "cpuram"));
+                if (c.ShowGpu) pod.Add(Pct("GPU", "G", $"{(int)m.GpuUsage}%", "gpu"));
+                string tempStr = m.GpuTemperature > 0 ? $"{(int)m.GpuTemperature}°" : "N/A";
+                if (c.ShowTemp) pod.Add(Temp("TMP", "T", tempStr, "gpu"));
+                list.Add(pod);
+            }
 
             if (c.ShowDisk || c.ShowDiskSpeed)
             {
@@ -593,10 +606,10 @@ namespace Kil0bitSystemMonitor
 
                         string cdkLabel = letter.ToUpper() + "DK";
 
-                        list.Add((
-                            c.ShowDisk ? Pct(cdkLabel, letter, $"{(int)d.SpacePercent}%") : null,
-                            c.ShowDiskSpeed ? Pct("SPD", "S", $"{(int)d.ActivityPercent}%") : null
-                        ));
+                        var pod = new System.Collections.Generic.List<MetricItem>();
+                        if (c.ShowDisk) pod.Add(Pct(cdkLabel, letter, $"{(int)d.SpacePercent}%", "disk"));
+                        if (c.ShowDiskSpeed) pod.Add(Pct("SPD", "S", $"{(int)d.ActivityPercent}%", "disk"));
+                        if (pod.Count > 0) list.Add(pod);
                     }
                 }
             }
