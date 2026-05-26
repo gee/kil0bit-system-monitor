@@ -425,6 +425,23 @@ namespace Kil0bitSystemMonitor
             return false;
         }
 
+        private int ComputeMaxItemsInPod()
+        {
+            var c = _config.Config;
+            int cpuRamGpuTemp = (c.ShowCpu ? 1 : 0) + (c.ShowRam ? 1 : 0) + (c.ShowGpu ? 1 : 0) + (c.ShowTemp ? 1 : 0);
+            int net = (c.ShowNetUp ? 1 : 0) + (c.ShowNetDown ? 1 : 0);
+            int disk = (c.ShowDisk ? 1 : 0) + (c.ShowDiskSpeed ? 1 : 0);
+            return Math.Max(2, Math.Max(cpuRamGpuTemp, Math.Max(net, disk)));
+        }
+
+        private int ComputeOverlayHeight()
+        {
+            int maxItems = ComputeMaxItemsInPod();
+            bool pods = _config.Config.ShowPods;
+            float scale = _dpiScale * (float)_config.Config.ScaleFactor;
+            return (int)(((pods ? 36 : 32) + (maxItems - 2) * 11) * scale);
+        }
+
         private void AlignToTaskbarCenter()
         {
             if (!_config.Config.StickToTaskbar) { SetWindowPos(_hWnd, IntPtr.Zero, (int)_config.Config.X, (int)_config.Config.Y, 0, 0, 0x0001 | 0x0004 | 0x0010); return; }
@@ -432,7 +449,7 @@ namespace Kil0bitSystemMonitor
             if (taskbar != IntPtr.Zero && Win32Helper.GetWindowRect(taskbar, out Win32Helper.RECT tb))
             {
                 int h = tb.Bottom - tb.Top;
-                int oh = (int)((_config.Config.ShowPods ? 36 : 32) * _dpiScale * (float)_config.Config.ScaleFactor);
+                int oh = ComputeOverlayHeight();
                 int cy = tb.Top + (h - oh) / 2;
                 SetWindowPos(_hWnd, IntPtr.Zero, (int)_config.Config.X, cy, 0, 0, 0x0001 | 0x0004 | 0x0010);
                 _config.Config.Y = cy;
@@ -459,7 +476,7 @@ namespace Kil0bitSystemMonitor
             int maxItems = columns.Count == 0 ? 2 : System.Linq.Enumerable.Max(columns, p => p.Count);
             if (maxItems < 2) maxItems = 2;
 
-            int h = (int)(((pods ? 36 : 32) + (maxItems - 2) * 14) * scale);
+            int h = (int)(((pods ? 36 : 32) + (maxItems - 2) * 11) * scale);
             float gap = 2 * scale;                          // label→value gap
             float podGap = Math.Max(0, _config.Config.ColumnSpacing) * scale;  // user-controlled column spacing
             float pad = (pods ? 4 : 0) * scale;             // pod inner horizontal padding
@@ -535,7 +552,7 @@ namespace Kil0bitSystemMonitor
                 float contentX = cx + pad;
                 float lineH = font.Height;
                 int itemCount = col.Count;
-                float rowSpacing = 2 * scale;
+                float rowSpacing = 1 * scale;
                 float totalTextH = lineH * itemCount + (itemCount > 0 ? (itemCount - 1) * rowSpacing : 0);
                 float startY = (h - totalTextH) / 2f;
 
